@@ -5,11 +5,12 @@ import { GraduationCap, ArrowLeft } from 'lucide-react'
 import Navbar from '@/components/Navbar'
 import Footer from '@/components/Footer'
 import PaginatedSchoolGrid from '@/components/PaginatedSchoolGrid'
-import { fetchAllSchools } from '@/lib/supabase-data'
+import { fetchTypePageData, fetchSchoolTypeCount } from '@/lib/supabase-data'
 import { SITE_URL, SITE_NAME, citySlug, schoolPath } from '@/lib/site'
 import type { School } from '@/lib/types'
 
-export const revalidate = 3600
+// Re-render at most once a day (each re-render costs Vercel compute).
+export const revalidate = 86400
 
 const TYPE_META: Record<string, { label: string; plural: string; blurb: string }> = {
   international: {
@@ -41,11 +42,10 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: { params: { type: string } }): Promise<Metadata> {
   const meta = TYPE_META[params.type]
   if (!meta) return { title: 'Not Found' }
-  const all = await fetchAllSchools()
-  const list = all.filter((s) => s.school_type === params.type)
+  const total = await fetchSchoolTypeCount(params.type)
   const url = `${SITE_URL}/schools/type/${params.type}`
-  const title = `${meta.plural} in Ethiopia (${list.length}) — Fees, Contacts & Locations`
-  const description = `Full list of ${list.length} ${meta.plural.toLowerCase()} in Ethiopia — ${meta.blurb}. Compare tuition fees, locations, grades and contact details on ${SITE_NAME}.`
+  const title = `${meta.plural} in Ethiopia (${total}) — Fees, Contacts & Locations`
+  const description = `Full list of ${total} ${meta.plural.toLowerCase()} in Ethiopia — ${meta.blurb}. Compare tuition fees, locations, grades and contact details on ${SITE_NAME}.`
   return {
     title,
     description,
@@ -71,13 +71,12 @@ export default async function SchoolsByTypePage({ params }: { params: { type: st
   const meta = TYPE_META[params.type]
   if (!meta) notFound()
 
-  const all = await fetchAllSchools()
-  const list = all.filter((s) => s.school_type === params.type)
-  if (list.length === 0) notFound()
-  const sample = list.slice(0, MAX_SAMPLE)
+  // A 60-row sample + a count, instead of downloading all 70,000 schools.
+  const { total, sample, cities: cityNames } = await fetchTypePageData(params.type, MAX_SAMPLE)
+  if (total === 0) notFound()
 
   const cities = Array.from(
-    new Map(list.filter((s) => s.sub_city).map((s) => [citySlug(s.sub_city), s.sub_city])).entries()
+    new Map(cityNames.filter((c) => citySlug(c)).map((c) => [citySlug(c), c] as [string, string])).entries()
   ).sort((a, b) => a[1].localeCompare(b[1]))
 
   const pageUrl = `${SITE_URL}/schools/type/${params.type}`
@@ -120,22 +119,22 @@ export default async function SchoolsByTypePage({ params }: { params: { type: st
             <GraduationCap className="shrink-0" /> {meta.plural} in Ethiopia
           </h1>
           <p className="text-white/80 max-w-3xl leading-relaxed">
-            {SITE_NAME} lists <strong>{list.length} {meta.plural.toLowerCase()}</strong> across Ethiopia — {meta.blurb}.
+            {SITE_NAME} lists <strong>{total} {meta.plural.toLowerCase()}</strong> across Ethiopia — {meta.blurb}.
             Open any school profile for tuition fees, curriculum, photos, exact map location and contact details.
           </p>
           <Link
             href={`/schools?type=${params.type}`}
             className="inline-flex items-center gap-2 mt-5 bg-white text-primary-700 font-semibold text-sm px-5 py-2.5 rounded-xl hover:bg-slate-50 transition-colors"
           >
-            Search &amp; filter all {list.length} {meta.plural.toLowerCase()} →
+            Search &amp; filter all {total} {meta.plural.toLowerCase()} →
           </Link>
         </div>
       </div>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 w-full flex-1">
-        {list.length > MAX_SAMPLE && (
+        {total > MAX_SAMPLE && (
           <p className="text-sm text-slate-500 mb-5">
-            Showing {MAX_SAMPLE} of {list.length}. <Link href={`/schools?type=${params.type}`} className="text-primary-600 font-semibold hover:underline">Use the full search →</Link>
+            Showing {MAX_SAMPLE} of {total}. <Link href={`/schools?type=${params.type}`} className="text-primary-600 font-semibold hover:underline">Use the full search →</Link>
           </p>
         )}
         <PaginatedSchoolGrid schools={sample} />

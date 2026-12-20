@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import Navbar from '@/components/Navbar'
 import Footer from '@/components/Footer'
-import { fetchAllSchools } from '@/lib/supabase-data'
+import { searchSchoolSuggestions } from '@/lib/supabase-data'
 import { submitFeedback, type FeedbackCategory } from '@/lib/supabase-feedback'
 import type { School } from '@/lib/types'
 
@@ -29,7 +29,7 @@ export default function ReportPage() {
 
 function ReportPageContent() {
   const params = useSearchParams()
-  const [allSchools, setAllSchools] = useState<School[]>([])
+  const [suggestions, setSuggestions] = useState<School[]>([])
   const [category, setCategory] = useState<FeedbackCategory>('correction')
   const [schoolQuery, setSchoolQuery] = useState('')
   const [selectedSchool, setSelectedSchool] = useState<School | null>(null)
@@ -42,9 +42,17 @@ function ReportPageContent() {
   const [error, setError] = useState('')
   const searchRef = useRef<HTMLDivElement>(null)
 
+  // Ask the database for up to 6 name matches as the user types (debounced),
+  // instead of downloading all 70,000 schools when the page opens.
   useEffect(() => {
-    fetchAllSchools().then(setAllSchools)
-  }, [])
+    const q = schoolQuery.trim()
+    if (q.length < 2 || selectedSchool) { setSuggestions([]); return }
+    let cancelled = false
+    const timer = setTimeout(() => {
+      searchSchoolSuggestions(q, 6).then((rows) => { if (!cancelled) setSuggestions(rows) })
+    }, 250)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [schoolQuery, selectedSchool])
 
   useEffect(() => {
     const prefill = params.get('school')
@@ -58,10 +66,6 @@ function ReportPageContent() {
     document.addEventListener('mousedown', onClickOutside)
     return () => document.removeEventListener('mousedown', onClickOutside)
   }, [])
-
-  const suggestions = schoolQuery.trim().length >= 2 && !selectedSchool
-    ? allSchools.filter(s => s.name_en.toLowerCase().includes(schoolQuery.trim().toLowerCase())).slice(0, 6)
-    : []
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()

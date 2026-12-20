@@ -11,12 +11,18 @@ import Footer from '@/components/Footer'
 import SchoolCard from '@/components/SchoolCard'
 import QRCodeCard from '@/components/QRCodeCard'
 import PhotoGallery from '@/components/PhotoGallery'
-import { schools } from '@/lib/data'
-import { fetchSchoolById, fetchAllSchools } from '@/lib/supabase-data'
+import { cache } from 'react'
+import { fetchSchoolById as fetchSchoolByIdRaw, fetchRelatedSchools } from '@/lib/supabase-data'
 import { typeColor, typeGradient, typeLabel, formatFee } from '@/lib/utils'
 import { SITE_URL, schoolSlug, schoolPath, idFromSlug, citySlug, DEFAULT_SCHOOL_IMAGE } from '@/lib/site'
 
-export const revalidate = 3600
+// Re-render a school page at most once a day. School data rarely changes,
+// and every re-render costs Vercel compute. Admin edits show up within 24h.
+export const revalidate = 86400
+
+// generateMetadata() and the page both need the school: cache() makes that
+// one database query per render instead of two.
+const fetchSchoolById = cache(fetchSchoolByIdRaw)
 
 export async function generateMetadata({ params }: { params: { id: string } }): Promise<Metadata> {
   const school = await fetchSchoolById(idFromSlug(params.id))
@@ -46,24 +52,12 @@ const MapComponent = dynamic(() => import('@/components/MapComponent'), {
   loading: () => <div className="h-64 bg-slate-200 animate-pulse rounded-2xl" />,
 })
 
-// Pre-build a bounded, priority-ordered slice at deploy time (verified schools
-// first) instead of the whole catalog — with 69,000+ schools, mapping every
-// row here would blow Vercel's per-page static generation timeout on every
-// future deploy, not just once. Everything outside this cap still renders
-// correctly (full server-rendered HTML, same metadata/JSON-LD) on first
-// visit via ISR (revalidate above) and is still fully crawlable — it's just
-// built on-demand instead of ahead of time. dynamicParams defaults to true,
-// so unlisted ids are not 404s.
-const MAX_STATIC_SCHOOL_PAGES = 1000
-
+// Nothing is pre-built at deploy time: with 69,000+ schools, each page is
+// rendered on its first visit and then served from Vercel's cache (ISR) for
+// a day. This keeps deploys fast and avoids downloading the whole table
+// during the build.
 export async function generateStaticParams() {
-  try {
-    const all = await fetchAllSchools()
-    const prioritized = [...all].sort((a, b) => (b.verified ? 1 : 0) - (a.verified ? 1 : 0))
-    return prioritized.slice(0, MAX_STATIC_SCHOOL_PAGES).map((s) => ({ id: schoolSlug(s) }))
-  } catch {
-    return schools.map((s) => ({ id: schoolSlug(s) }))
-  }
+  return []
 }
 
 export default async function SchoolDetailPage({ params }: { params: { id: string } }) {
@@ -78,8 +72,7 @@ export default async function SchoolDetailPage({ params }: { params: { id: strin
 
   const gradient = typeGradient(school.school_type)
   const badge = typeColor(school.school_type)
-  const allSchools = await fetchAllSchools()
-  const related = allSchools.filter((s) => s.id !== school.id && s.sub_city === school.sub_city).slice(0, 3)
+  const related = await fetchRelatedSchools(school.sub_city, school.id, 3)
 
   const infoItems = [
     { icon: BookOpen, label: 'Curriculum', value: school.curriculum },

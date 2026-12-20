@@ -5,7 +5,7 @@ import { schools as localSchools } from '@/lib/data'
 import { universities as localUniversities } from '@/lib/university-data'
 import { SITE_URL, schoolPath, universityPath, citySlug } from '@/lib/site'
 
-export const revalidate = 3600
+export const revalidate = 86400
 // Hard cap on this route's execution time. Vercel bills Fluid Compute for
 // however long a function actually runs, including time spent waiting on a
 // slow/unhealthy database — an unbounded hang here is what burned through

@@ -11,11 +11,10 @@ import Footer from '@/components/Footer'
 import UniversityCard from '@/components/UniversityCard'
 import QRCodeCard from '@/components/QRCodeCard'
 import PhotoGallery from '@/components/PhotoGallery'
-import { universities } from '@/lib/university-data'
 import { fetchUniversityById, fetchAllUniversities } from '@/lib/supabase-universities'
 import { SITE_URL, universitySlug, universityPath, idFromSlug, DEFAULT_UNIVERSITY_IMAGE } from '@/lib/site'
 
-export const revalidate = 3600
+export const revalidate = 86400
 
 export async function generateMetadata({ params }: { params: { id: string } }): Promise<Metadata> {
   const uni = await fetchUniversityById(idFromSlug(params.id))
@@ -64,17 +63,14 @@ const TYPE_LABEL: Record<string, string> = {
   faith_based: 'Faith-Based University',
 }
 
-// Same bounded/prioritized approach as schools/[id] — see the comment there.
-const MAX_STATIC_UNIVERSITY_PAGES = 500
-
+// Nothing pre-built at deploy time. Pre-building used fetchAllUniversities(),
+// which falls back to the bundled JSON file when Supabase is slow during the
+// build — and that file's ids don't match the database, so wrong pages got
+// baked in (e.g. /universities/jimma-university-jimma-3 showing a different
+// university). Pages now render on first visit from the live database and
+// are then cached for a day.
 export async function generateStaticParams() {
-  try {
-    const all = await fetchAllUniversities()
-    const prioritized = [...all].sort((a, b) => (b.verified ? 1 : 0) - (a.verified ? 1 : 0))
-    return prioritized.slice(0, MAX_STATIC_UNIVERSITY_PAGES).map((u) => ({ id: universitySlug(u) }))
-  } catch {
-    return universities.map((u) => ({ id: universitySlug(u) }))
-  }
+  return []
 }
 
 export default async function UniversityDetailPage({ params }: { params: { id: string } }) {

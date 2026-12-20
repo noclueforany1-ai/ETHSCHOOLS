@@ -3,6 +3,7 @@ import { supabase } from './supabase'
 import { schools as localSchools } from './data'
 import type { School } from './types'
 import { parseFeeMin, parseFeeMax } from './utils'
+import { citySlug } from './site'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function mapRow(s: any): School {
@@ -169,14 +170,23 @@ export async function searchSchoolSuggestions(query: string, limit = 7): Promise
 // view (see scripts/add-search-indexes.sql) — one small query instead of
 // fetching every row to count them client-side.
 export async function fetchCityCounts(): Promise<Record<string, number>> {
-  const { data, error } = await supabase.from('school_city_counts').select('sub_city, count')
-  if (error || !data) {
-    console.log('fetchCityCounts failed (has add-search-indexes.sql been run?):', error?.message)
-    return {}
-  }
+  // The view has 1,000+ rows and PostgREST returns at most 1,000 per
+  // request, so page through it (only 2 small requests today).
   const map: Record<string, number> = {}
-  for (const row of data as { sub_city: string; count: number }[]) {
-    map[row.sub_city] = row.count
+  for (let from = 0; from < 10_000; from += FETCH_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('school_city_counts')
+      .select('sub_city, count')
+      .order('sub_city')
+      .range(from, from + FETCH_PAGE_SIZE - 1)
+    if (error || !data) {
+      console.log('fetchCityCounts failed (has add-search-indexes.sql been run?):', error?.message)
+      break
+    }
+    for (const row of data as { sub_city: string; count: number }[]) {
+      map[row.sub_city] = row.count
+    }
+    if (data.length < FETCH_PAGE_SIZE) break
   }
   return map
 }
@@ -213,7 +223,7 @@ export const fetchSchoolCount = unstable_cache(
     return count
   },
   ['school-count'],
-  { revalidate: 3600 }
+  { revalidate: 86400 }
 )
 
 // Its own unstable_cache (not derived from fetchAllSchools(), which uses a
@@ -230,26 +240,145 @@ export const fetchAllSchoolSlugs = unstable_cache(
     return rows
   },
   ['school-slugs'],
-  { revalidate: 3600 }
+  { revalidate: 86400 }
 )
 
+// One row by primary key. This used to call fetchAllSchools() first, which
+// downloads the WHOLE table (~70 requests, every column, 70,000 rows) — and
+// since Vercel serverless instances don't share memory, that full download
+// happened on nearly every school page render. With Googlebot crawling tens
+// of thousands of school pages, that was the main CPU / compute drain.
 export async function fetchSchoolById(id: number): Promise<School | null> {
-  const all = await fetchAllSchools()
-  const found = all.find((s) => s.id === id)
-  if (found) return found
-
-  // Not in the cached batch (e.g. added after the cache was populated) — fetch directly.
+  if (!Number.isFinite(id)) return null
   const { data, error } = await supabase
     .from('schools')
     .select('*')
     .eq('id', id)
-    .single()
+    .maybeSingle()
 
   if (error || !data) {
     return localSchools.find((s) => s.id === id) ?? null
   }
 
   return mapRow(data)
+}
+
+// "Other schools in this sub-city" for the detail page — 3 rows, not the whole table.
+export async function fetchRelatedSchools(subCity: string | null | undefined, excludeId: number, limit = 3): Promise<School[]> {
+  if (!subCity) return []
+  const { data, error } = await supabase
+    .from('schools')
+    .select('*')
+    .eq('sub_city', subCity)
+    .neq('id', excludeId)
+    .order('verified', { ascending: false })
+    .order('id', { ascending: true })
+    .limit(limit)
+  if (error || !data) return []
+  return data.map(mapRow)
+}
+
+const SCHOOL_TYPES = ['international', 'private', 'public', 'tvet'] as const
+
+// Resolves a city slug ("nifas-silk-lafto") back to the stored sub_city
+// value without loading every school: slugify() only drops/merges
+// punctuation, so "nifas%silk%lafto" with ILIKE finds the candidates, and
+// citySlug() confirms the exact match.
+export async function resolveCityName(slug: string): Promise<string | null> {
+  const parts = slug.split('-').filter(Boolean)
+  if (parts.length === 0) return null
+  const pattern = parts.map(escapeIlike).join('%')
+  const { data, error } = await supabase
+    .from('schools')
+    .select('sub_city')
+    .ilike('sub_city', pattern)
+    .limit(200)
+  if (error || !data) return null
+  const match = (data as { sub_city: string | null }[]).find(
+    (r) => r.sub_city && citySlug(r.sub_city) === slug
+  )
+  return match?.sub_city ?? null
+}
+
+// Everything the /schools/in/[city] page needs, in a handful of small queries.
+export async function fetchCityPageData(slug: string, sampleSize: number): Promise<{
+  name: string
+  total: number
+  sample: School[]
+  typeCounts: Record<string, number>
+}> {
+  const name = await resolveCityName(slug)
+  if (!name) return { name: '', total: 0, sample: [], typeCounts: {} }
+
+  const [sampleRes, ...typeRes] = await Promise.all([
+    supabase
+      .from('schools')
+      .select('*', { count: 'exact' })
+      .eq('sub_city', name)
+      .order('verified', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(sampleSize),
+    ...SCHOOL_TYPES.map((t) =>
+      supabase.from('schools').select('id', { count: 'exact', head: true }).eq('sub_city', name).eq('school_type', t)
+    ),
+  ])
+
+  const typeCounts: Record<string, number> = {}
+  SCHOOL_TYPES.forEach((t, i) => {
+    const c = typeRes[i].count ?? 0
+    if (c > 0) typeCounts[t] = c
+  })
+
+  return {
+    name,
+    total: sampleRes.count ?? sampleRes.data?.length ?? 0,
+    sample: (sampleRes.data ?? []).map(mapRow),
+    typeCounts,
+  }
+}
+
+// Everything the /schools/type/[type] page needs. The city list is taken
+// from a bounded slice of rows (sub_city column only) rather than the whole
+// table, so it may not list every single district for the largest types.
+export async function fetchTypePageData(type: string, sampleSize: number): Promise<{
+  total: number
+  sample: School[]
+  cities: string[]
+}> {
+  const [sampleRes, cityRes] = await Promise.all([
+    supabase
+      .from('schools')
+      .select('*', { count: 'exact' })
+      .eq('school_type', type)
+      .order('verified', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(sampleSize),
+    supabase.from('schools').select('sub_city').eq('school_type', type).limit(1000),
+  ])
+  const cities = Array.from(
+    new Set(((cityRes.data ?? []) as { sub_city: string | null }[]).map((r) => r.sub_city).filter(Boolean) as string[])
+  )
+  return {
+    total: sampleRes.count ?? sampleRes.data?.length ?? 0,
+    sample: (sampleRes.data ?? []).map(mapRow),
+    cities,
+  }
+}
+
+// Just the total per type (head-only count, no rows transferred).
+export async function fetchSchoolTypeCount(type: string): Promise<number> {
+  const { count } = await supabase.from('schools').select('id', { count: 'exact', head: true }).eq('school_type', type)
+  return count ?? 0
+}
+
+// Lightweight rows for the map page — only the columns the map uses,
+// instead of every column of every school.
+const MAP_COLUMNS = 'id, name_en, school_type, sub_city, latitude, longitude, fee_range_etb, tags'
+export async function fetchMapSchools(): Promise<School[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { rows } = await fetchAllRowsPaged<any>('schools', MAP_COLUMNS)
+  if (rows.length === 0) return localSchools
+  return rows.map(mapRow)
 }
 
 export async function saveSchool(

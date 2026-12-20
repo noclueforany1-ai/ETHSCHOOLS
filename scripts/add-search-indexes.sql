@@ -15,7 +15,9 @@ CREATE INDEX IF NOT EXISTS idx_schools_id ON schools (id);
 
 -- Lets the location-filter sheet get per-city counts in one fast query
 -- instead of fetching every row to count them client-side.
-CREATE OR REPLACE VIEW school_city_counts AS
+-- security_invoker: the view obeys the querying user's permissions / RLS
+-- (otherwise Supabase flags it as a critical "Security Definer View").
+CREATE OR REPLACE VIEW school_city_counts WITH (security_invoker = true) AS
   SELECT sub_city, COUNT(*) AS count
   FROM schools
   WHERE sub_city IS NOT NULL

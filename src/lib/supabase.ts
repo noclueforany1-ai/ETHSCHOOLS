@@ -18,10 +18,13 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
     fetch: (url: RequestInfo | URL, options: RequestInit = {}) => {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), QUERY_TIMEOUT_MS)
-      // Next.js caches fetch responses across builds (.next/cache) — without a
-      // short revalidate window, a rebuild can bake data from a previous
-      // deploy's cache.
-      return fetch(url, { ...options, signal: controller.signal, next: { revalidate: 60 } } as RequestInit)
+      // IMPORTANT: Next.js uses the LOWEST revalidate on a page (route
+      // config or any fetch) as the page's refresh interval. This used to be
+      // 60s, which silently made every ISR page (70,000 school pages)
+      // re-render every minute instead of every hour — a big compute cost.
+      // Kept equal to the pages' own revalidate (1 day). Has no effect in
+      // the browser (admin panel), only on the server.
+      return fetch(url, { ...options, signal: controller.signal, next: { revalidate: 86400 } } as RequestInit)
         .finally(() => clearTimeout(timer))
     },
   },

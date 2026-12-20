@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic'
 import { Globe, Lock, Building2, X, Wrench, ChevronDown } from 'lucide-react'
 import Navbar from '@/components/Navbar'
 import { schools as localSchools } from '@/lib/data'
-import { fetchAllSchools } from '@/lib/supabase-data'
+import { fetchMapSchools } from '@/lib/supabase-data'
 import type { School, SchoolType } from '@/lib/types'
 import { typeLabel } from '@/lib/utils'
 
@@ -34,7 +34,8 @@ export default function MapPage() {
   const [subCity, setSubCity] = useState('All')
 
   useEffect(() => {
-    fetchAllSchools()
+    // Only the columns the map needs, not every column of every school.
+    fetchMapSchools()
       .then(setSchools)
       .catch(() => setSchools(localSchools))
       .finally(() => setLoading(false))
